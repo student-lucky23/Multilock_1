@@ -198,6 +198,44 @@ fun SettingsScreen(
                 prefs.edit().putBoolean("panic_shake", enabled).apply()
             }
         )
+        // REQUIREMENT 2: App Icon Size Customization Setting Card
+        var currentIconSize by remember { mutableStateOf(IconSizePreferenceManager.getIconSize(context)) }
+
+        Surface(
+            color = Color(0xFF1E2A38),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("App Icon Size", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Customize icon size for launcher app grid", color = Color.LightGray, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (size in AppIconSize.entries) {
+                        val isSelected = size == currentIconSize
+                        Surface(
+                            onClick = {
+                                currentIconSize = size
+                                IconSizePreferenceManager.setIconSize(context, size)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) Color(0xFF00D9FF) else Color(0xFF263746),
+                            contentColor = if (isSelected) Color.Black else Color.White,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = size.name,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Option 3: Uninstall Protection (Device Admin)
         SettingSwitchCard(
             title = "Uninstall Protection",

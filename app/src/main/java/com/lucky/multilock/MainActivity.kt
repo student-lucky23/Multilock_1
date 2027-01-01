@@ -22,6 +22,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,14 +40,23 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import android.widget.Toast
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -284,12 +296,21 @@ fun LauncherRoot() {
     var page by remember { mutableStateOf(LauncherPage.APPS) }
     var apps by remember { mutableStateOf(AppCache.apps) }
 
-    val pagerState = rememberPagerState { 2 }
+    // REQUIREMENT 4: Multi-Page Home Screen Launcher Pages
+    val totalHomePages = remember { MultiPageHomeLayoutManager.getPageCount(context) }
+    val pagerState = rememberPagerState { totalHomePages }
     val coroutineScope = rememberCoroutineScope()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
+
+    // REQUIREMENT 3: Default Home Launcher Role Notification Prompt
+    LaunchedEffect(Unit) {
+        if (!isDefaultHome(context)) {
+            HomeRoleNotificationManager.showDefaultHomeNotification(context)
+        }
+    }
 
     // Panic: phone 3 baar hilane par turant lock.
     LaunchedEffect(Unit) {
@@ -459,6 +480,16 @@ fun loadApps(context: Context): List<AppEntry> {
         .toList()
 }
 
+fun getProfileInternalApps(context: Context): List<AppEntry> {
+    val pm = context.packageManager
+    val defaultIcon = context.applicationInfo.loadIcon(pm).toBitmap(128, 128).asImageBitmap()
+    return listOf(
+        AppEntry(label = "Private Gallery", packageName = "com.lucky.multilock.photos", icon = defaultIcon),
+        AppEntry(label = "Private Camera", packageName = "com.lucky.multilock.camera", icon = defaultIcon),
+        AppEntry(label = "Secret Notes", packageName = "com.lucky.multilock.notes", icon = defaultIcon)
+    )
+}
+
 /** Phone ke asli camera apps. Inki photos phone ki asli gallery me jaati hain, isliye Profile 1 me nahi dikhaye jaate. */
 internal fun cameraPackages(context: Context): Set<String> =
     context.packageManager
@@ -517,7 +548,8 @@ fun LauncherScreen(
             } else {
                 withContext(Dispatchers.IO) { loadWorkApps(context) }
             }
-            workApps = profileSpecificApps
+            val internalApps = getProfileInternalApps(context)
+            workApps = internalApps + profileSpecificApps
         }
     }
     val shown = if (isMain) apps else workApps.orEmpty()
@@ -546,14 +578,41 @@ fun LauncherScreen(
     }
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val columns = (screenWidthDp / 84).coerceIn(4, 10)
-    val iconSize = if (screenWidthDp >= 600) 64.dp else 52.dp
+    val configuredSize = IconSizePreferenceManager.getIconSize(context)
+    val iconSize = configuredSize.sizeDp.dp
+    val columns = (screenWidthDp / (configuredSize.sizeDp + 28)).coerceIn(3, 10)
 
     val labelStyle = TextStyle(
         color = Color.White,
         fontSize = 12.sp,
         shadow = Shadow(color = Color.Black, blurRadius = 6f)
     )
+
+    val savedOrder = remember(profile, reload) {
+        MultiPageHomeLayoutManager.getCustomAppOrder(context, profile.id)
+    }
+
+    val customOrderedApps = remember(filteredApps, savedOrder) {
+        if (savedOrder.isEmpty()) {
+            filteredApps
+        } else {
+            val appMap = filteredApps.associateBy { it.packageName }
+            val orderedList = mutableListOf<AppEntry>()
+            for (pkg in savedOrder) {
+                appMap[pkg]?.let { orderedList.add(it) }
+            }
+            for (app in filteredApps) {
+                if (app.packageName !in savedOrder) {
+                    orderedList.add(app)
+                }
+            }
+            orderedList
+        }
+    }
+
+    var appList by remember(customOrderedApps) { mutableStateOf(customOrderedApps.toMutableList()) }
+    var draggingIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
 
     Box(
         modifier = Modifier
@@ -681,16 +740,69 @@ fun LauncherScreen(
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(filteredApps, key = { it.component?.flattenToString() ?: it.packageName }) { app ->
+                    itemsIndexed(appList, key = { index, app -> app.packageName }) { index, app ->
+                        val isDragging = draggingIndex == index
                         Column(
                             modifier = Modifier
+                                .zIndex(if (isDragging) 10f else 1f)
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationX = dragOffset.x
+                                        translationY = dragOffset.y
+                                        scaleX = 1.22f
+                                        scaleY = 1.22f
+                                    }
+                                }
+                                .pointerInput(app.packageName) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            draggingIndex = index
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffset += dragAmount
+                                        },
+                                        onDragEnd = {
+                                            val density = context.resources.displayMetrics.density
+                                            val cellWidth = (screenWidthDp * density) / columns
+                                            val cellHeight = 96f * density
+
+                                            val colDelta = (dragOffset.x / cellWidth).toInt()
+                                            val rowDelta = (dragOffset.y / cellHeight).toInt()
+                                            val targetIndex = (index + rowDelta * columns + colDelta).coerceIn(0, appList.lastIndex)
+
+                                            if (targetIndex != index) {
+                                                val mutable = appList.toMutableList()
+                                                val moved = mutable.removeAt(index)
+                                                mutable.add(targetIndex, moved)
+                                                appList = mutable
+                                                MultiPageHomeLayoutManager.saveCustomAppOrder(context, profile.id, mutable.map { it.packageName })
+                                            }
+
+                                            draggingIndex = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDragCancel = {
+                                            draggingIndex = null
+                                            dragOffset = Offset.Zero
+                                        }
+                                    )
+                                }
                                 .clickable {
-                                    if (isMain) {
-                                        context.packageManager
-                                            .getLaunchIntentForPackage(app.packageName)
-                                            ?.let { context.startActivity(it) }
-                                    } else {
-                                        openWorkApp(context, app)
+                                    when (app.packageName) {
+                                        "com.lucky.multilock.photos" -> onOpenPage(LauncherPage.PHOTOS)
+                                        "com.lucky.multilock.camera" -> onOpenPage(LauncherPage.CAMERA)
+                                        "com.lucky.multilock.notes" -> onOpenPage(LauncherPage.NOTES)
+                                        else -> {
+                                            if (isMain) {
+                                                context.packageManager
+                                                    .getLaunchIntentForPackage(app.packageName)
+                                                    ?.let { context.startActivity(it) }
+                                            } else {
+                                                openWorkApp(context, app)
+                                            }
+                                        }
                                     }
                                 }
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
@@ -711,9 +823,6 @@ fun LauncherScreen(
                     }
                 }
             }
-
-            // Dock: dono profiles me ek jaisa.
-            HomeDock(onOpenPage = onOpenPage)
         }
     }
 }
